@@ -34,7 +34,7 @@ function normalizePartRow(p) {
     part_qty: p.part_qty ?? p.qty ?? p.quantity ?? "",
     part_box_size: p.part_box_size ?? p.box_size ?? p.boxSize ?? "",
     part_no_of_boxes: p.part_no_of_boxes ?? p.no_of_boxes ?? p.noOfBoxes ?? "",
-    part_net_unit: p.part_net_unit ?? p.net_wt ?? p.net_weight ?? "",
+    part_net_unit: p.part_net_unit ?? p.net_wt_per_unit ?? p.net_wt ?? p.net_weight ?? "", 
     part_gross: p.part_gross ?? p.gross_wt ?? p.gross_weight ?? "",
     part_total_net_wt: p.part_total_net_wt ?? p.total_net_wt ?? "",
   };

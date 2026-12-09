@@ -536,6 +536,13 @@ export default function CreateEnquiryModal({
     );
 
   /* ── Supplier assignment — a Part can have multiple suppliers, each with its own PO Number and Date of Issue (PO Details tab) ── */
+  // An entry is identified by Supplier name + PO Number (case-insensitive), NOT by the
+  // supplier name alone — the same supplier can hold several different PO Numbers for
+  // one part, and each of those must be kept as its own entry.
+  const sameSupplierPo = (a, b) =>
+    (a.name || "").trim().toLowerCase() === (b.name || "").trim().toLowerCase() &&
+    (a.poNumber || "").trim().toLowerCase() === (b.poNumber || "").trim().toLowerCase();
+
   const addSupplierToPart = (partId, rawValue, rawPoNumber, rawDateOfIssue) => {
     const value = (rawValue || "").trim();
     if (!value) {
@@ -546,10 +553,14 @@ export default function CreateEnquiryModal({
     const dateOfIssue = (rawDateOfIssue || "").trim();
 
     const current = partSuppliers[partId] || [];
-    // avoid case-insensitive duplicates on supplier name
-    const isDuplicate = current.some((s) => s.name.toLowerCase() === value.toLowerCase());
+    // avoid case-insensitive duplicates of the same supplier + PO Number
+    const isDuplicate = current.some((s) => sameSupplierPo(s, { name: value, poNumber }));
     if (isDuplicate) {
-      toast.error(`"${value}" is already added for this part. Edit or remove the existing chip first.`);
+      toast.error(
+        poNumber
+          ? `"${value}" with PO "${poNumber}" is already added for this part. Edit or remove the existing chip first.`
+          : `"${value}" is already added for this part. Edit or remove the existing chip first.`
+      );
       return;
     }
 
@@ -562,18 +573,31 @@ export default function CreateEnquiryModal({
     setSupplierDateDraft((prev) => ({ ...prev, [partId]: "" }));
   };
 
-  const removeSupplierFromPart = (partId, supplierName) =>
+  // Removes exactly ONE entry (by position) — other entries of the same supplier, or of
+  // the same part, are untouched.
+  const removeSupplierFromPart = (partId, index) =>
     setPartSuppliers((prev) => ({
       ...prev,
-      [partId]: (prev[partId] || []).filter((s) => s.name !== supplierName),
+      [partId]: (prev[partId] || []).filter((_, i) => i !== index),
     }));
 
   // Click a chip to load it back into the input row for editing (name, PO, date)
-  const editSupplierChip = (partId, supplier) => {
+  const editSupplierChip = (partId, supplier, index) => {
+    // If another entry is already sitting in the input row (being edited / typed), put it back
+    // into the list first — otherwise loading this chip would silently overwrite and lose it.
+    const pending = {
+      name: (supplierDraft[partId] || "").trim(),
+      poNumber: (supplierPoDraft[partId] || "").trim(),
+      dateOfIssue: (supplierDateDraft[partId] || "").trim(),
+    };
+    setPartSuppliers((prev) => {
+      const next = (prev[partId] || []).filter((_, i) => i !== index); // pulled out while being edited
+      if (pending.name && !next.some((s) => sameSupplierPo(s, pending))) next.push(pending);
+      return { ...prev, [partId]: next };
+    });
     setSupplierDraft((prev) => ({ ...prev, [partId]: supplier.name }));
     setSupplierPoDraft((prev) => ({ ...prev, [partId]: supplier.poNumber || "" }));
     setSupplierDateDraft((prev) => ({ ...prev, [partId]: supplier.dateOfIssue || "" }));
-    removeSupplierFromPart(partId, supplier.name); // pulled out of the list while it's being edited
   };
 
   const removeChildPart = (parentId, childId) =>
@@ -708,6 +732,20 @@ export default function CreateEnquiryModal({
     // (or pressed Enter), that draft text would otherwise be silently lost on save.
     // Auto-commit any non-empty leftover drafts into the supplier list here, per part,
     // right before the payload is built — without mutating existing entries.
+    // A PO Number typed without any supplier name can't be stored (an entry needs a name) —
+    // stop and tell the user instead of silently discarding it on save.
+    const orphanPo = parts.find(
+      (p) => !(supplierDraft[p.id] || "").trim() && (supplierPoDraft[p.id] || "").trim()
+    );
+    if (orphanPo) {
+      submitLockRef.current = false;
+      setActiveTab("po");
+      toast.error(
+        `PO Number "${(supplierPoDraft[orphanPo.id] || "").trim()}" for part ${orphanPo.customerPartNo || ""} has no supplier name. Enter the supplier and click Add Supplier, or clear the PO field.`
+      );
+      return;
+    }
+
     const effectivePartSuppliers = { ...partSuppliers };
     parts.forEach((p) => {
       const draftName = (supplierDraft[p.id] || "").trim();
@@ -715,7 +753,8 @@ export default function CreateEnquiryModal({
       const draftPo = (supplierPoDraft[p.id] || "").trim();
       const draftDate = (supplierDateDraft[p.id] || "").trim();
       const current = effectivePartSuppliers[p.id] || [];
-      const alreadyExists = current.some((s) => s.name.toLowerCase() === draftName.toLowerCase());
+      // same supplier with a DIFFERENT PO Number is a new entry, not a duplicate
+      const alreadyExists = current.some((s) => sameSupplierPo(s, { name: draftName, poNumber: draftPo }));
       if (!alreadyExists) {
         effectivePartSuppliers[p.id] = [...current, { name: draftName, poNumber: draftPo, dateOfIssue: draftDate }];
       }
@@ -2072,13 +2111,13 @@ poDetails: (() => {
                               {supList.length === 0 ? (
                                 <span className="supplier-chip-empty">No suppliers assigned yet</span>
                               ) : (
-                                supList.map((s) => (
-                                  <span className="supplier-chip" key={s.name}>
+                                supList.map((s, sIdx) => (
+                                  <span className="supplier-chip" key={`${s.name}|${s.poNumber}|${sIdx}`}>
                                     {/* click the name/PO/date to load this supplier back into the input row for editing */}
                                     <span
                                       className="supplier-chip-text"
                                       title="Click to edit"
-                                      onClick={() => editSupplierChip(part.id, s)}
+                                      onClick={() => editSupplierChip(part.id, s, sIdx)}
                                     >
                                       {s.name}
                                       {s.poNumber ? <span className="supplier-chip-po">· PO {s.poNumber}</span> : null}
@@ -2088,7 +2127,7 @@ poDetails: (() => {
                                       type="button"
                                       className="supplier-chip-remove"
                                       title="Remove supplier"
-                                      onClick={() => removeSupplierFromPart(part.id, s.name)}
+                                      onClick={() => removeSupplierFromPart(part.id, sIdx)}
                                     >
                                       <IconClose />
                                     </button>

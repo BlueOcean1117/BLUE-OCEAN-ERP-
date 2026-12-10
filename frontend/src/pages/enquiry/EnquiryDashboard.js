@@ -255,6 +255,25 @@ function collectSearchText(value, out = []) {
   return out;
 }
 
+// ✅ NEW — number of PO numbers in ONE enquiry (every PO under every part's suppliers).
+// Same PO repeated inside one enquiry counts once; old records with only the single
+// poDetails.poNumber count as 1.
+const countEnquiryPOs = (enq) => {
+  const arr = (x) => (Array.isArray(x) ? x : []);
+  const nums = new Set();
+  arr(enq.partSuppliers).forEach((ps) => {
+    arr(ps?.suppliers).forEach((s) => {
+      const n = typeof s === "string" ? "" : String(s?.poNumber || "").trim().toLowerCase();
+      if (n) nums.add(n);
+    });
+  });
+  if (nums.size === 0) {
+    const legacy = String(enq.poDetails?.poNumber || "").trim().toLowerCase();
+    if (legacy) nums.add(legacy);
+  }
+  return nums.size;
+};
+
 export default function EnquiryDashboard() {
   const [stats, setStats] = useState({});
   const [enquiries, setEnquiries] = useState([]);
@@ -286,7 +305,25 @@ export default function EnquiryDashboard() {
   const fetchStats = useCallback(async () => {
     try {
       const res = await API.get("/enquiry/stats");
-      setStats(res.data);
+      let activePOs = res.data.activePOs;
+
+      // ✅ NEW — Active POs = total number of PO numbers across ALL enquiries
+      try {
+        const all = [];
+        let p = 1;
+        let tp = 1;
+        do {
+          const r = await API.get("/enquiry", { params: { page: p, limit: 500 } });
+          all.push(...(r.data.enquiries || []));
+          tp = r.data.totalPages || 1;
+          p += 1;
+        } while (p <= tp);
+        activePOs = all.reduce((sum, e) => sum + countEnquiryPOs(e), 0);
+      } catch (e) {
+        console.error("Active PO count error:", e); // falls back to the server value
+      }
+
+      setStats({ ...res.data, activePOs });
     } catch (err) {
       console.error("Stats fetch error:", err);
     }

@@ -95,8 +95,9 @@ const PL_DEFAULT_EXPORTERS = {
   technologies: {
     name: "Blue Ocean Technologies",
     lines: [
-      "C-601, 24K Opula, Pimple Nilakh,",
-      "Pune – 411027, Maharashtra, INDIA",
+      "No. 601, 24K Opula, Pimple Nilakh,",
+      "Pune - 411027, INDIA",
+      "Maharashtra (State Code - 27), INDIA",
       "TEL: +91 9753210294",
     ],
   },
@@ -114,6 +115,23 @@ const PL_DEFAULT_BUYER = {
   attn: "Roman Bunce",
   phone: "+1 513-696-4430",
   email: "",
+};
+
+// ✅ Technologies-only Customer / Consignee (Bill To) and Buyer (Ship To)
+// defaults. Consulting keeps PL_DEFAULT_CONSIGNEE / PL_DEFAULT_BUYER above.
+const PL_DEFAULT_CONSIGNEE_TECH = {
+  companyName: "Pioneer International USA LLC",
+  lines: ["13520 Narrows Cove,", "Fort Wayne, Indiana 46814, USA"],
+  attn: "Mr. Andrew Chokenes",
+  phone: "+1-260-414-799",
+  email: "andrew@pioneerinternational.net",
+};
+const PL_DEFAULT_BUYER_TECH = {
+  companyName: "Pioneer International USA LLC",
+  lines: ["3402 Meyer Road,", "Fort Wayne, Indiana 46803, USA"],
+  attn: "",
+  phone: "+1-260-426-7825",
+  email: "triley@cwclogon.com",
 };
 
 // ✅ NEW — the description + Part Number of each shipment part in a Packing
@@ -661,8 +679,14 @@ export default function GenerateDocumentModal({ shipment, onClose }) {
       name: (PL_DEFAULT_EXPORTERS[category] || PL_DEFAULT_EXPORTERS.consulting).name,
       lines: [...(PL_DEFAULT_EXPORTERS[category] || PL_DEFAULT_EXPORTERS.consulting).lines],
     },
-    consignee: { ...PL_DEFAULT_CONSIGNEE, lines: [...PL_DEFAULT_CONSIGNEE.lines] },
-    buyer: { ...PL_DEFAULT_BUYER, lines: [...PL_DEFAULT_BUYER.lines] },
+    consignee: (() => {
+      const c = category === "technologies" ? PL_DEFAULT_CONSIGNEE_TECH : PL_DEFAULT_CONSIGNEE;
+      return { ...c, lines: [...c.lines] };
+    })(),
+    buyer: (() => {
+      const b = category === "technologies" ? PL_DEFAULT_BUYER_TECH : PL_DEFAULT_BUYER;
+      return { ...b, lines: [...b.lines] };
+    })(),
   }
   );
 
@@ -1043,17 +1067,16 @@ export default function GenerateDocumentModal({ shipment, onClose }) {
                       style={{ padding: "5px 7px", border: "1px solid #CBD5E1", borderRadius: 4, fontSize: 13 }}
                     />
                   </label>
-                  {block === "consignee" && (
-                    <label style={{ fontSize: 12, display: "flex", flexDirection: "column", gap: 3 }}>
-                      Email
-                      <input
-                        type="text"
-                        value={plHeader[block]?.email ?? ""}
-                        onChange={(e) => updatePlConsigneeField(block, "email", e.target.value)}
-                        style={{ padding: "5px 7px", border: "1px solid #CBD5E1", borderRadius: 4, fontSize: 13 }}
-                      />
-                    </label>
-                  )}
+                  {/* ✅ Email now shown for Buyer as well as Customer / Consignee */}
+                  <label style={{ fontSize: 12, display: "flex", flexDirection: "column", gap: 3 }}>
+                    Email
+                    <input
+                      type="text"
+                      value={plHeader[block]?.email ?? ""}
+                      onChange={(e) => updatePlConsigneeField(block, "email", e.target.value)}
+                      style={{ padding: "5px 7px", border: "1px solid #CBD5E1", borderRadius: 4, fontSize: 13 }}
+                    />
+                  </label>
                 </div>
               </div>
             ))}

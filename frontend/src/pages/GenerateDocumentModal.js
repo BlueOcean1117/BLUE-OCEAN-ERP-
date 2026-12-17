@@ -95,9 +95,8 @@ const PL_DEFAULT_EXPORTERS = {
   technologies: {
     name: "Blue Ocean Technologies",
     lines: [
-      "No. 601, 24K Opula, Pimple Nilakh,",
-      "Pune - 411027, INDIA",
-      "Maharashtra (State Code - 27), INDIA",
+      "C-601, 24K Opula, Pimple Nilakh,",
+      "Pune – 411027, Maharashtra, INDIA",
       "TEL: +91 9753210294",
     ],
   },
@@ -115,23 +114,6 @@ const PL_DEFAULT_BUYER = {
   attn: "Roman Bunce",
   phone: "+1 513-696-4430",
   email: "",
-};
-
-// ✅ Technologies-only Customer / Consignee (Bill To) and Buyer (Ship To)
-// defaults. Consulting keeps PL_DEFAULT_CONSIGNEE / PL_DEFAULT_BUYER above.
-const PL_DEFAULT_CONSIGNEE_TECH = {
-  companyName: "Pioneer International USA LLC",
-  lines: ["13520 Narrows Cove,", "Fort Wayne, Indiana 46814, USA"],
-  attn: "Mr. Andrew Chokenes",
-  phone: "+1-260-414-799",
-  email: "andrew@pioneerinternational.net",
-};
-const PL_DEFAULT_BUYER_TECH = {
-  companyName: "Pioneer International USA LLC",
-  lines: ["3402 Meyer Road,", "Fort Wayne, Indiana 46803, USA"],
-  attn: "",
-  phone: "+1-260-426-7825",
-  email: "triley@cwclogon.com",
 };
 
 // ✅ NEW — the description + Part Number of each shipment part in a Packing
@@ -339,6 +321,7 @@ export default function GenerateDocumentModal({ shipment, onClose }) {
   // ✅ NEW — Label Document handlers. Isolated from every handler above;
   // none of the existing 5-document logic is called or modified here.
   const startLabelFlow = () => {
+    setPartRows([{ partNo: "", po: "", qty: "", boxSize: "", boxes: "", manual: false, boxQtys: [] }]); // ✅ NEW — reset part-wise rows
     setLabelStep("choose");
     setLabelMode(null);
     setPoInputs([""]);
@@ -412,6 +395,106 @@ export default function GenerateDocumentModal({ shipment, onClose }) {
     const before = boxInputs.slice(0, idx).reduce((sum, b) => sum + (/^\d+$/.test(String(b).trim()) ? Number(b) : 0), 0);
     if (!mine || labelBoxQtys.length < before + mine) return "";
     return String(labelBoxQtys.slice(before, before + mine).reduce((sum, q) => sum + q, 0));
+  };
+
+  // ✅ NEW — Part Number-wise PO allocation. Active only when the shipment has
+  // MORE THAN ONE distinct part number; single-part shipments keep the original
+  // form/flow above untouched.
+  const labelParts = (() => {
+    const map = new Map();
+    (Array.isArray(shipment.parts) ? shipment.parts : []).forEach((p) => {
+      const k = String(p.part_no || "").trim();
+      if (!k) return;
+      const c = map.get(k) || { partNo: k, qty: 0, boxSize: "" };
+      c.qty += Number(p.quantity) || 0;
+      if (!c.boxSize && p.box_size) c.boxSize = String(p.box_size);
+      map.set(k, c);
+    });
+    return [...map.values()];
+  })();
+  const isMultiPartLabel = labelParts.length > 1;
+  const [partRows, setPartRows] = useState([{ partNo: "", po: "", qty: "", boxSize: "", boxes: "", manual: false, boxQtys: [] }]);
+  const partAllocated = (partNo, exceptIdx = -1) =>
+    partRows.reduce((s, r, i) => (i !== exceptIdx && r.partNo === partNo ? s + (Number(r.qty) || 0) : s), 0);
+  const partRemaining = (part) => Math.round((part.qty - partAllocated(part.partNo)) * 100) / 100;
+  const updatePartRow = (idx, patch) => setPartRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+  const selectRowPart = (idx, partNo) => {
+    const part = labelParts.find((p) => p.partNo === partNo);
+    if (!part) return updatePartRow(idx, { partNo: "", qty: "", boxSize: "" });
+    const rem = Math.max(0, Math.round((part.qty - partAllocated(partNo, idx)) * 100) / 100);
+    updatePartRow(idx, { partNo, qty: rem > 0 ? String(rem) : "", boxSize: part.boxSize || "" }); // auto defaults, still editable
+  };
+  // ✅ NEW — manual quantity per box for one row (optional). When on, the row's
+  // Quantity is the sum of its box quantities; when off, the even split is used.
+  const toggleManualBoxes = (idx, on) => {
+    const r = partRows[idx];
+    const n = Math.max(0, parseInt(r.boxes, 10) || 0);
+    if (!on) return updatePartRow(idx, { manual: false, boxQtys: [] });
+    const total = Number(r.qty) || 0;
+    const base = n > 0 ? Math.floor(total / n) : 0;
+    const seed = Array.from({ length: n }, (_, i) => String(base + (i < total - base * n ? 1 : 0)));
+    updatePartRow(idx, { manual: true, boxQtys: seed });
+  };
+  const setRowBoxCount = (idx, value) => {
+    const r = partRows[idx];
+    if (!r.manual) return updatePartRow(idx, { boxes: value });
+    const n = Math.max(0, parseInt(value, 10) || 0);
+    const qtys = Array.from({ length: n }, (_, i) => r.boxQtys[i] ?? "");
+    updatePartRow(idx, { boxes: value, boxQtys: qtys, qty: String(qtys.reduce((s, q) => s + (Number(q) || 0), 0) || "") });
+  };
+  const setRowBoxQty = (idx, bi, value) => {
+    const r = partRows[idx];
+    const qtys = r.boxQtys.map((q, i) => (i === bi ? value : q));
+    updatePartRow(idx, { boxQtys: qtys, qty: String(qtys.reduce((s, q) => s + (Number(q) || 0), 0) || "") });
+  };
+  const addPartRow = () => setPartRows((prev) => [...prev, { partNo: "", po: "", qty: "", boxSize: "", boxes: "", manual: false, boxQtys: [] }]);
+  const removePartRow = (idx) => setPartRows((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev));
+
+  const handleGeneratePartLabels = async () => {
+    const rows = partRows.filter((r) => r.partNo || r.po.trim() || r.qty || r.boxes);
+    if (rows.length === 0) { toast.error("Add at least one allocation."); return; }
+    const seen = new Set();
+    for (const [i, r] of rows.entries()) {
+      const n = i + 1;
+      if (!r.partNo) { toast.error(`Row ${n}: select a Part Number.`); return; }
+      if (!r.po.trim()) { toast.error(`Row ${n}: PO Number cannot be empty.`); return; }
+      if (!(Number(r.qty) > 0)) { toast.error(`Row ${n}: Quantity must be greater than 0.`); return; }
+      if (!/^\d+$/.test(String(r.boxes).trim()) || Number(r.boxes) <= 0) { toast.error(`Row ${n}: No. of Boxes must be a positive whole number.`); return; }
+      if (r.manual && (r.boxQtys.length !== Number(r.boxes) || r.boxQtys.some((q) => !(Number(q) > 0)))) { toast.error(`Row ${n}: enter a quantity greater than 0 for every box.`); return; }
+      const key = `${r.partNo.toLowerCase()}|${r.po.trim().toLowerCase()}`;
+      if (seen.has(key)) { toast.error(`Duplicate allocation: Part ${r.partNo} + PO ${r.po.trim()}.`); return; }
+      seen.add(key);
+    }
+    for (const part of labelParts) {
+      const used = rows.reduce((s, r) => (r.partNo === part.partNo ? s + Number(r.qty) : s), 0);
+      if (used > part.qty) { toast.error(`Part ${part.partNo}: allocated ${used} exceeds shipment quantity ${part.qty}.`); return; }
+      if (used < part.qty) { toast.error(`Part ${part.partNo}: ${Math.round((part.qty - used) * 100) / 100} of ${part.qty} still unallocated.`); return; }
+    }
+    const allocations = rows.map((r) => ({ partNo: r.partNo, poNumber: r.po.trim(), qty: Number(r.qty), boxSize: r.boxSize.trim(), boxes: Number(r.boxes), ...(r.manual ? { boxQtys: r.boxQtys.map(Number) } : {}) }));
+    try {
+      setLabelGenerating(true);
+      const res = await API.post(`/shipment/${shipment._id}/generate-label`, { allocations, category }, { responseType: "blob" });
+      const url = window.URL.createObjectURL(new Blob([res.data], { type: "application/zip" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${String(shipment.invoice_no || "Labels").replace(/[^a-zA-Z0-9_.-]/g, "") || "Labels"}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+      toast.success("Label document generated ✅");
+    } catch (err) {
+      let details = "";
+      let msg = "";
+      try {
+        const data = err.response?.data instanceof Blob ? JSON.parse(await err.response.data.text()) : err.response?.data;
+        details = Array.isArray(data?.details) ? data.details.join(" | ") : "";
+        msg = data?.message || "";
+      } catch { /* ignore */ }
+      toast.error(details || msg || "Failed to generate label");
+    } finally {
+      setLabelGenerating(false);
+    }
   };
 
   const handleGenerateLabels = async () => {
@@ -679,14 +762,8 @@ export default function GenerateDocumentModal({ shipment, onClose }) {
       name: (PL_DEFAULT_EXPORTERS[category] || PL_DEFAULT_EXPORTERS.consulting).name,
       lines: [...(PL_DEFAULT_EXPORTERS[category] || PL_DEFAULT_EXPORTERS.consulting).lines],
     },
-    consignee: (() => {
-      const c = category === "technologies" ? PL_DEFAULT_CONSIGNEE_TECH : PL_DEFAULT_CONSIGNEE;
-      return { ...c, lines: [...c.lines] };
-    })(),
-    buyer: (() => {
-      const b = category === "technologies" ? PL_DEFAULT_BUYER_TECH : PL_DEFAULT_BUYER;
-      return { ...b, lines: [...b.lines] };
-    })(),
+    consignee: { ...PL_DEFAULT_CONSIGNEE, lines: [...PL_DEFAULT_CONSIGNEE.lines] },
+    buyer: { ...PL_DEFAULT_BUYER, lines: [...PL_DEFAULT_BUYER.lines] },
   }
   );
 
@@ -1067,16 +1144,17 @@ export default function GenerateDocumentModal({ shipment, onClose }) {
                       style={{ padding: "5px 7px", border: "1px solid #CBD5E1", borderRadius: 4, fontSize: 13 }}
                     />
                   </label>
-                  {/* ✅ Email now shown for Buyer as well as Customer / Consignee */}
-                  <label style={{ fontSize: 12, display: "flex", flexDirection: "column", gap: 3 }}>
-                    Email
-                    <input
-                      type="text"
-                      value={plHeader[block]?.email ?? ""}
-                      onChange={(e) => updatePlConsigneeField(block, "email", e.target.value)}
-                      style={{ padding: "5px 7px", border: "1px solid #CBD5E1", borderRadius: 4, fontSize: 13 }}
-                    />
-                  </label>
+                  {block === "consignee" && (
+                    <label style={{ fontSize: 12, display: "flex", flexDirection: "column", gap: 3 }}>
+                      Email
+                      <input
+                        type="text"
+                        value={plHeader[block]?.email ?? ""}
+                        onChange={(e) => updatePlConsigneeField(block, "email", e.target.value)}
+                        style={{ padding: "5px 7px", border: "1px solid #CBD5E1", borderRadius: 4, fontSize: 13 }}
+                      />
+                    </label>
+                  )}
                 </div>
               </div>
             ))}
@@ -1431,6 +1509,77 @@ export default function GenerateDocumentModal({ shipment, onClose }) {
               ← Back
             </button>
 
+            {isMultiPartLabel && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 12 }}>
+                <div style={{ fontSize: 12, color: "#64748B" }}>
+                  Allocate each part to its PO(s). Quantity and Box Size are filled from the part but can be edited.
+                  Every part must be fully allocated.
+                </div>
+                {partRows.map((r, idx) => (
+                  <div key={idx} style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    <select
+                      value={r.partNo}
+                      onChange={(e) => selectRowPart(idx, e.target.value)}
+                      style={{ flex: 1, minWidth: 130, padding: "6px 8px", border: "1px solid #CBD5E1", borderRadius: 4 }}
+                    >
+                      <option value="">Part Number</option>
+                      {labelParts.map((p) => (
+                        <option key={p.partNo} value={p.partNo}>{p.partNo}</option>
+                      ))}
+                    </select>
+                    <input type="text" placeholder="PO Number" value={r.po}
+                      onChange={(e) => updatePartRow(idx, { po: e.target.value })}
+                      style={{ flex: 1, minWidth: 110, padding: "6px 8px", border: "1px solid #CBD5E1", borderRadius: 4 }} />
+                    <input type="number" min="0" placeholder="Quantity" value={r.qty}
+                      readOnly={r.manual}
+                      title={r.manual ? "Sum of the box quantities below" : ""}
+                      onChange={(e) => updatePartRow(idx, { qty: e.target.value })}
+                      style={{ width: 90, padding: "6px 8px", border: "1px solid #CBD5E1", borderRadius: 4, background: r.manual ? "#F1F5F9" : undefined }} />
+                    <input type="text" placeholder="Box Size" value={r.boxSize}
+                      onChange={(e) => updatePartRow(idx, { boxSize: e.target.value })}
+                      style={{ width: 100, padding: "6px 8px", border: "1px solid #CBD5E1", borderRadius: 4 }} />
+                    <input type="number" min="1" step="1" placeholder="No. of Boxes" value={r.boxes}
+                      onChange={(e) => setRowBoxCount(idx, e.target.value)}
+                      style={{ width: 100, padding: "6px 8px", border: "1px solid #CBD5E1", borderRadius: 4 }} />
+                    {partRows.length > 1 && (
+                      <button className="btn small" onClick={() => removePartRow(idx)}>✕</button>
+                    )}
+                    <label style={{ flexBasis: "100%", fontSize: 12, color: "#475569", display: "flex", alignItems: "center", gap: 6 }}>
+                      <input type="checkbox" checked={r.manual} onChange={(e) => toggleManualBoxes(idx, e.target.checked)} />
+                      Enter quantity per box manually
+                    </label>
+                    {r.manual && (
+                      <div style={{ flexBasis: "100%", display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                        {r.boxQtys.length === 0 && <span style={{ fontSize: 12, color: "#64748B" }}>Enter No. of Boxes first.</span>}
+                        {r.boxQtys.map((q, bi) => (
+                          <input key={bi} type="number" min="0" placeholder={`Box ${bi + 1} qty`} value={q}
+                            onChange={(e) => setRowBoxQty(idx, bi, e.target.value)}
+                            style={{ width: 90, padding: "6px 8px", border: "1px solid #CBD5E1", borderRadius: 4 }} />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+                <div style={{ fontSize: 12, display: "flex", flexDirection: "column", gap: 2 }}>
+                  {labelParts.map((p) => {
+                    const rem = partRemaining(p);
+                    return (
+                      <span key={p.partNo} style={{ color: rem === 0 ? "#15803D" : rem < 0 ? "#B91C1C" : "#64748B" }}>
+                        {p.partNo}: {p.qty} total · {Math.round(partAllocated(p.partNo) * 100) / 100} allocated · {rem} remaining
+                      </span>
+                    );
+                  })}
+                  <span style={{ color: "#64748B" }}>
+                    Total boxes: {partRows.reduce((s, r) => s + (/^\d+$/.test(String(r.boxes).trim()) ? Number(r.boxes) : 0), 0)}
+                  </span>
+                </div>
+                <button className="btn small" style={{ alignSelf: "flex-start" }} onClick={addPartRow}>
+                  + Add another PO Number
+                </button>
+              </div>
+            )}
+
+            {!isMultiPartLabel && (
             <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 12 }}>
               {poInputs.map((val, idx) => (
                 <div key={idx} style={{ display: "flex", gap: 6 }}>
@@ -1477,8 +1626,9 @@ export default function GenerateDocumentModal({ shipment, onClose }) {
                 </button>
               )}
             </div>
+            )}
 
-            <button className="btn" disabled={labelGenerating} onClick={handleGenerateLabels}>
+            <button className="btn" disabled={labelGenerating} onClick={isMultiPartLabel ? handleGeneratePartLabels : handleGenerateLabels}>
               {labelGenerating ? "Generating label(s)…" : "Generate Label"}
             </button>
           </div>
